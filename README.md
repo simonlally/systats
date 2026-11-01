@@ -79,3 +79,7 @@ xcodebuild -scheme Systats -derivedDataPath build/DerivedData test
 They cover the CPU, RAM, and disk calculations, validation of saved preferences, and every metric order and visibility combination across a relaunch.
 
 The label's sizes and spacing are constants at the top of `StatusImage` in `SystatsApp.swift`.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
