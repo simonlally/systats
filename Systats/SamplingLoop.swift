@@ -37,12 +37,12 @@ struct SamplingSchedule {
 			deadlines[.ssd] = now + .seconds(60)
 		}
 
-		// Keep CPU and RAM on one wakeup even when enabled at different times.
+		// Keep CPU and RAM on one wakeup even when enabled at different times. A CPU read
+		// always starts a full interval, so RAM moves to it rather than cutting it short.
 		if metrics.contains(.cpu) || metrics.contains(.ram) {
-			let fast: Set<Metric> = [.cpu, .ram]
-			let pending = fast.subtracting(metrics).compactMap { deadlines[$0] }.min()
-			let next = pending ?? now + .seconds(2)
-			for metric in fast where deadlines[metric] != nil {
+			let pendingCPU = metrics.contains(.cpu) ? nil : deadlines[.cpu]
+			let next = pendingCPU ?? now + .seconds(2)
+			for metric in [Metric.cpu, .ram] where deadlines[metric] != nil {
 				deadlines[metric] = next
 			}
 		}

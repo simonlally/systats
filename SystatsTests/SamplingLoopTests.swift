@@ -57,6 +57,22 @@ struct SamplingScheduleTests {
 		#expect(schedule.snapshot == Snapshot(cpu: 0.2, ram: 0.5, ssd: nil))
 	}
 
+	@Test func enablingCPUStartsAFullInterval() {
+		var schedule = SamplingSchedule()
+		schedule.update(visible: [.ram], at: start)
+		schedule.record(first, for: [.ram], at: start)
+		let toggle = start + .milliseconds(1900)
+		schedule.update(visible: [.cpu, .ram], at: toggle)
+		#expect(schedule.due(at: toggle) == [.cpu])
+		schedule.record(first, for: [.cpu], at: toggle)
+		#expect(schedule.due(at: start + .seconds(2)).isEmpty)
+		let next = toggle + .seconds(2)
+		#expect(schedule.nextRead == next)
+		#expect(schedule.due(at: next) == [.cpu, .ram])
+		schedule.record(second, for: [.cpu, .ram], at: next)
+		#expect(schedule.snapshot == Snapshot(cpu: 0.2, ram: 0.5, ssd: nil))
+	}
+
 	@Test func wakingStartsFresh() {
 		var schedule = SamplingSchedule()
 		schedule.update(visible: all, at: start)
