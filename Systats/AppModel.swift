@@ -23,9 +23,9 @@ struct MetricPreference: Codable, Equatable, Sendable {
 }
 
 struct Snapshot: Equatable, Sendable {
-	let cpu: Double?
-	let ram: Double?
-	let ssd: Double?
+	var cpu: Double?
+	var ram: Double?
+	var ssd: Double?
 
 	static let unavailable = Snapshot(cpu: nil, ram: nil, ssd: nil)
 
@@ -38,6 +38,27 @@ struct Snapshot: Equatable, Sendable {
 	}
 }
 
+struct StatusItem: Equatable, Sendable {
+	let metric: Metric
+	let percent: Int?
+
+	init(_ metric: Metric, fraction: Double?) {
+		self.metric = metric
+		if let fraction, fraction.isFinite {
+			percent = Int((min(max(fraction, 0), 1) * 100).rounded())
+		} else {
+			percent = nil
+		}
+	}
+
+	var title: String { metric.title }
+	var value: String { percent.map { "\($0)%" } ?? "--" }
+	var accessibilityLabel: String {
+		let reading = percent.map { "\($0) percent" } ?? "unavailable"
+		return "\(metric.spokenName) \(reading)"
+	}
+}
+
 @MainActor
 @Observable
 final class AppModel {
@@ -45,7 +66,10 @@ final class AppModel {
 	nonisolated static let defaultPreferences = Metric.allCases.map { MetricPreference(metric: $0, enabled: true) }
 
 	private(set) var preferences: [MetricPreference]
-	var snapshot = Snapshot.unavailable
+	private(set) var statusItems: [StatusItem] = []
+	@ObservationIgnored var snapshot = Snapshot.unavailable {
+		didSet { updateStatus() }
+	}
 
 	/// Called after visibility changes so the owner can pause or resume sampling.
 	@ObservationIgnored var onVisibilityChange: (() -> Void)?
@@ -54,28 +78,20 @@ final class AppModel {
 	init(defaults: UserDefaults = .standard) {
 		self.defaults = defaults
 		preferences = Self.decodePreferences(defaults.data(forKey: Self.defaultsKey))
+		updateStatus()
 	}
 
 	var visibleMetrics: [Metric] {
 		preferences.filter(\.enabled).map(\.metric)
 	}
 
-	var hasVisibleMetrics: Bool { preferences.contains(where: \.enabled) }
-
-	var statusItems: [(title: String, value: String)] {
-		visibleMetrics.map { ($0.title, Self.format(snapshot.value(for: $0))) }
-	}
-
-	var statusTitle: String {
-		statusItems.map { "\($0.title) \($0.value)" }.joined(separator: "   ")
+	private func updateStatus() {
+		let items = visibleMetrics.map { StatusItem($0, fraction: snapshot.value(for: $0)) }
+		if items != statusItems { statusItems = items }
 	}
 
 	var accessibilityLabel: String {
-		guard hasVisibleMetrics else { return "Systats" }
-		return visibleMetrics.map { metric in
-			let value = snapshot.value(for: metric).map { "\(Self.percent($0)) percent" } ?? "unavailable"
-			return "\(metric.spokenName) \(value)"
-		}.joined(separator: ", ")
+		statusItems.isEmpty ? "Systats" : statusItems.map(\.accessibilityLabel).joined(separator: ", ")
 	}
 
 	func isEnabled(_ metric: Metric) -> Bool {
@@ -86,6 +102,7 @@ final class AppModel {
 		guard let index = preferences.firstIndex(where: { $0.metric == metric }),
 		      preferences[index].enabled != enabled else { return }
 		preferences[index].enabled = enabled
+		updateStatus()
 		save()
 		onVisibilityChange?()
 	}
@@ -100,18 +117,8 @@ final class AppModel {
 		      let index = preferences.firstIndex(where: { $0.metric == metric }) else { return }
 		let preference = preferences.remove(at: index)
 		preferences.insert(preference, at: index + offset)
+		updateStatus()
 		save()
-	}
-
-	// MARK: Formatting
-
-	nonisolated static func percent(_ fraction: Double) -> Int {
-		Int((min(max(fraction, 0), 1) * 100).rounded())
-	}
-
-	nonisolated static func format(_ fraction: Double?) -> String {
-		guard let fraction, fraction.isFinite else { return "--" }
-		return "\(percent(fraction))%"
 	}
 
 	// MARK: Persistence

@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 
 @MainActor
@@ -17,48 +18,51 @@ struct AppModelTests {
 		let model = AppModel(defaults: makeDefaults())
 		#expect(model.preferences == AppModel.defaultPreferences)
 		model.snapshot = sample
-		#expect(model.statusTitle == "CPU 12%   RAM 48%   SSD 63%")
+		#expect(model.statusItems.map(\.title) == ["CPU", "RAM", "SSD"])
+		#expect(model.statusItems.map(\.value) == ["12%", "48%", "63%"])
 	}
 
 	@Test func unavailableReadings() {
 		let model = AppModel(defaults: makeDefaults())
-		#expect(model.statusTitle == "CPU --   RAM --   SSD --")
+		#expect(model.statusItems.map(\.value) == ["--", "--", "--"])
 		#expect(model.accessibilityLabel.contains("CPU usage unavailable"))
 	}
 
-	@Test(arguments: 0..<8)
-	func everyVisibilityCombinationSurvivesRelaunch(mask: Int) {
+	@Test(arguments: permutations(Metric.allCases), 0..<8)
+	func orderAndVisibilitySurviveRelaunch(order: [Metric], mask: Int) {
 		let defaults = makeDefaults()
+		defer { defaults.removePersistentDomain(forName: suiteName) }
 		let model = AppModel(defaults: defaults)
 		let enabled = Metric.allCases.enumerated().filter { mask & (1 << $0.offset) != 0 }.map(\.element)
 		for metric in Metric.allCases {
 			model.setEnabled(enabled.contains(metric), for: metric)
 		}
 
+		// Move both hidden and visible rows with the same single steps as Settings.
+		for (target, metric) in order.enumerated() {
+			let index = model.preferences.firstIndex(where: { $0.metric == metric })!
+			for _ in target..<index { model.move(metric, by: -1) }
+		}
 		let relaunched = AppModel(defaults: defaults)
 		relaunched.snapshot = sample
-		#expect(relaunched.visibleMetrics == enabled)
-		#expect(relaunched.preferences.map(\.metric) == Metric.allCases)
-		#expect(relaunched.hasVisibleMetrics == !enabled.isEmpty)
-		let expected = enabled.map { "\($0.title) \(AppModel.format(sample.value(for: $0)))" }.joined(separator: "   ")
-		#expect(relaunched.statusTitle == expected)
+		let visible = order.filter { enabled.contains($0) }
+		let values: [Metric: String] = [.cpu: "12%", .ram: "48%", .ssd: "63%"]
+		#expect(relaunched.preferences.map(\.metric) == order)
+		#expect(relaunched.statusItems.map(\.metric) == visible)
+		#expect(relaunched.statusItems.map(\.value) == visible.compactMap { values[$0] })
+		if visible.isEmpty { #expect(relaunched.accessibilityLabel == "Systats") }
 	}
 
-	@Test(arguments: permutations(Metric.allCases))
-	func everyOrderReachableByMovesSurvivesRelaunch(order: [Metric]) {
-		let defaults = makeDefaults()
-		let model = AppModel(defaults: defaults)
-		// Selection sort using single-step moves, the way the Settings buttons do it.
-		for (target, metric) in order.enumerated() {
-			while let index = model.preferences.firstIndex(where: { $0.metric == metric }), index > target {
-				model.move(metric, by: -1)
-			}
+	@Test func unchangedPercentagesDoNotInvalidateStatus() {
+		let model = AppModel(defaults: makeDefaults())
+		model.snapshot = sample
+		withObservationTracking {
+			_ = model.statusItems
+			_ = model.accessibilityLabel
+		} onChange: {
+			Issue.record("A sub-percent change triggered a menu bar update")
 		}
-		#expect(model.preferences.map(\.metric) == order)
-
-		let relaunched = AppModel(defaults: defaults)
-		#expect(relaunched.preferences.map(\.metric) == order)
-		#expect(relaunched.visibleMetrics == order)
+		model.snapshot = Snapshot(cpu: 0.121, ram: 0.484, ssd: 0.631)
 	}
 
 	@Test func hidingKeepsPosition() {
@@ -91,14 +95,19 @@ struct AppModelTests {
 	}
 
 	@Test func formatting() {
-		#expect(AppModel.format(nil) == "--")
-		#expect(AppModel.format(.nan) == "--")
-		#expect(AppModel.format(0) == "0%")
-		#expect(AppModel.format(0.005) == "1%")
-		#expect(AppModel.format(0.994) == "99%")
-		#expect(AppModel.format(1) == "100%")
-		#expect(AppModel.format(1.4) == "100%")
-		#expect(AppModel.format(-0.2) == "0%")
+		func format(_ fraction: Double?) -> String { StatusItem(.cpu, fraction: fraction).value }
+		#expect(format(nil) == "--")
+		let model = AppModel(defaults: makeDefaults())
+		model.snapshot = Snapshot(cpu: .nan, ram: .infinity, ssd: -.infinity)
+		#expect(model.statusItems.map(\.value) == ["--", "--", "--"])
+		#expect(model.accessibilityLabel == "CPU usage unavailable, Memory used unavailable, Startup disk space used unavailable")
+		#expect(format(.nan) == "--")
+		#expect(format(0) == "0%")
+		#expect(format(0.005) == "1%")
+		#expect(format(0.994) == "99%")
+		#expect(format(1) == "100%")
+		#expect(format(1.4) == "100%")
+		#expect(format(-0.2) == "0%")
 	}
 }
 

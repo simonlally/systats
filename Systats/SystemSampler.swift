@@ -50,30 +50,23 @@ enum Usage {
 	}
 }
 
+struct Readings: Sendable {
+	var ticks: CPUTicks?
+	var ram: Double?
+	var ssd: Double?
+}
+
 actor SystemSampler {
 	private let host = mach_host_self()
 	private let physicalMemory = ProcessInfo.processInfo.physicalMemory
-	private var previousCPU: CPUTicks?
-	private var lastDisk: Double?
+	private var pageSize: vm_size_t = 0
 
-	func resetCPUBaseline() {
-		previousCPU = nil
-	}
-
-	/// Reads CPU and RAM every call. Disk is read only when `includeDisk` is true;
-	/// otherwise the last disk result is returned, and a failed read replaces it with nil.
-	func sample(includeDisk: Bool) -> Snapshot {
-		let ticks = readCPUTicks()
-		var cpu: Double?
-		if let previousCPU, let ticks {
-			cpu = Usage.cpu(from: previousCPU, to: ticks)
-		}
-		previousCPU = ticks
-
-		if includeDisk {
-			lastDisk = readDisk()
-		}
-		return Snapshot(cpu: cpu, ram: readMemory(), ssd: lastDisk)
+	func read(_ metrics: Set<Metric>) -> Readings {
+		Readings(
+			ticks: metrics.contains(.cpu) ? readCPUTicks() : nil,
+			ram: metrics.contains(.ram) ? readMemory() : nil,
+			ssd: metrics.contains(.ssd) ? readDisk() : nil
+		)
 	}
 
 	private func readCPUTicks() -> CPUTicks? {
@@ -98,8 +91,12 @@ actor SystemSampler {
 				host_statistics64(host, HOST_VM_INFO64, $0, &count)
 			}
 		}
-		var pageSize: vm_size_t = 0
-		guard result == KERN_SUCCESS, host_page_size(host, &pageSize) == KERN_SUCCESS else { return nil }
+		guard result == KERN_SUCCESS else { return nil }
+		if pageSize == 0 {
+			var size: vm_size_t = 0
+			guard host_page_size(host, &size) == KERN_SUCCESS else { return nil }
+			pageSize = size
+		}
 		let pages = MemoryPages(
 			internalPages: UInt64(stats.internal_page_count),
 			purgeable: UInt64(stats.purgeable_count),
@@ -110,18 +107,11 @@ actor SystemSampler {
 	}
 
 	private func readDisk() -> Double? {
-		// A fresh URL each time, because URL caches resource values.
-		let values = try? Self.startupDataVolume().resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityKey])
-		return Usage.disk(total: values?.volumeTotalCapacity, available: values?.volumeAvailableCapacity)
-	}
-
-	/// The writable data volume of the startup disk. The sealed system volume at `/`
-	/// shares its APFS container, but user data lives on the data volume.
-	static func startupDataVolume() -> URL {
+		// A fresh URL avoids cached values. Never substitute the sealed system volume.
 		let data = URL(fileURLWithPath: "/System/Volumes/Data", isDirectory: true)
-		if (try? data.resourceValues(forKeys: [.isVolumeKey]))?.isVolume == true {
-			return data
-		}
-		return URL(fileURLWithPath: "/", isDirectory: true)
+		guard let values = try? data.resourceValues(forKeys: [
+			.isVolumeKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey
+		]), values.isVolume == true else { return nil }
+		return Usage.disk(total: values.volumeTotalCapacity, available: values.volumeAvailableCapacity)
 	}
 }

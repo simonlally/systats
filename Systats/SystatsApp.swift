@@ -42,7 +42,7 @@ private struct StatusLabel: View {
 	let model: AppModel
 
 	var body: some View {
-		if model.hasVisibleMetrics {
+		if !model.statusItems.isEmpty {
 			Image(nsImage: StatusImage.render(model.statusItems))
 				.accessibilityLabel(model.accessibilityLabel)
 		} else {
@@ -62,12 +62,13 @@ private enum StatusImage {
 	private static let lineGap: CGFloat = 2
 	private static let height: CGFloat = 20
 
-	static func render(_ items: [(title: String, value: String)]) -> NSImage {
-		let columnWidth = ceil(max(
-			width("100%", valueFont),
-			width("--", valueFont),
-			items.map { width($0.title, titleFont) }.max() ?? 0
-		))
+	private static let columnWidth = ceil(max(
+		width("100%", valueFont),
+		width("--", valueFont),
+		Metric.allCases.map { width($0.title, titleFont) }.max() ?? 0
+	))
+
+	static func render(_ items: [StatusItem]) -> NSImage {
 		let imageWidth = CGFloat(items.count) * columnWidth + CGFloat(max(items.count - 1, 0)) * columnGap
 
 		// Lay out by cap height so the two lines sit tightly and centered vertically.
@@ -104,64 +105,28 @@ private enum StatusImage {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
 	let model = AppModel()
-	private let sampler = SystemSampler()
-	private var loop: Task<Void, Never>?
-	private var stoppedLoop: Task<Void, Never>?
+	private lazy var sampling = SamplingLoop(model: model)
 	private var isAsleep = false
-
-	private static let interval = Duration.seconds(2)
-	private static let diskInterval = Duration.seconds(60)
 
 	func applicationDidFinishLaunching(_ notification: Notification) {
 		let center = NSWorkspace.shared.notificationCenter
-		center.addObserver(self, selector: #selector(willSleep), name: NSWorkspace.willSleepNotification, object: nil)
-		center.addObserver(self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil)
+		center.addObserver(self, selector: #selector(willSleep(_:)), name: NSWorkspace.willSleepNotification, object: nil)
+		center.addObserver(self, selector: #selector(didWake(_:)), name: NSWorkspace.didWakeNotification, object: nil)
 		model.onVisibilityChange = { [weak self] in self?.updateSampling() }
 		updateSampling()
 	}
 
-	@objc private func willSleep() {
+	@objc private func willSleep(_ notification: Notification) {
 		isAsleep = true
 		updateSampling()
 	}
 
-	@objc private func didWake() {
+	@objc private func didWake(_ notification: Notification) {
 		isAsleep = false
 		updateSampling()
 	}
 
-	/// Runs one loop while awake with something to show, otherwise stops it.
 	private func updateSampling() {
-		let shouldRun = !isAsleep && model.hasVisibleMetrics
-		if shouldRun, loop == nil {
-			// Wait for a cancelled loop to finish so samples never interleave.
-			let previous = stoppedLoop
-			stoppedLoop = nil
-			loop = Task { [weak self] in
-				await previous?.value
-				await self?.run()
-			}
-		} else if !shouldRun, let running = loop {
-			running.cancel()
-			stoppedLoop = running
-			loop = nil
-			model.snapshot = .unavailable
-		}
-	}
-
-	private func run() async {
-		await sampler.resetCPUBaseline()
-		let clock = ContinuousClock()
-		var nextDiskRead = clock.now
-		while !Task.isCancelled {
-			let includeDisk = clock.now >= nextDiskRead
-			if includeDisk {
-				nextDiskRead = clock.now + Self.diskInterval
-			}
-			let snapshot = await sampler.sample(includeDisk: includeDisk)
-			guard !Task.isCancelled else { return }
-			model.snapshot = snapshot
-			try? await Task.sleep(for: Self.interval, tolerance: .milliseconds(200), clock: clock)
-		}
+		sampling.update(visible: isAsleep ? [] : Set(model.visibleMetrics))
 	}
 }
