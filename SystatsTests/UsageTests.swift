@@ -71,17 +71,15 @@ struct DiskUsageTests {
 }
 
 struct SamplerTests {
-	@Test func firstSampleHasNoCPUAndSecondDoes() async throws {
+	@Test func readsOnlyRequestedMetrics() async {
 		let sampler = SystemSampler()
-		let first = await sampler.sample(includeDisk: true)
-		#expect(first.cpu == nil)
-		#expect(first.ram != nil)
-		#expect(first.ssd != nil)
-		try await Task.sleep(for: .milliseconds(300))
-		let second = await sampler.sample(includeDisk: false)
-		#expect(second.cpu != nil)
-		#expect(second.ssd == first.ssd)
-		await sampler.resetCPUBaseline()
-		#expect(await sampler.sample(includeDisk: false).cpu == nil)
+		let disk = await sampler.read([.ssd])
+		#expect(disk.ticks == nil)
+		#expect(disk.ram == nil)
+		#expect(disk.ssd != nil)
+		let fast = await sampler.read([.cpu, .ram])
+		#expect(fast.ticks != nil)
+		#expect(fast.ram != nil)
+		#expect(fast.ssd == nil)
 	}
 }
